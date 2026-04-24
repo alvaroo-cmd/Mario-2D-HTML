@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Super Cube Mario - Smooth Edition</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/animejs/3.2.1/anime.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        canvas { display: block; }
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+        .interactive { pointer-events: auto; }
+        .glass { background: rgba(255, 255, 255, 0.1); backdrop-filter: blur(10px); border: 1px solid rgba(255, 255, 255, 0.2); }
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer" class="flex items-center justify-center text-white">
+        
+        <!-- Layar Mulai -->
+        <div id="start-screen" class="glass p-8 rounded-2xl text-center interactive shadow-2xl">
+            <h1 class="text-5xl font-bold mb-6 text-red-500">SUPER CUBE MARIO</h1>
+            <p class="mb-4 text-gray-300">Gunakan WASD/Panah untuk bergerak & lompat</p>
+            <input type="text" id="player-name-input" placeholder="Nama Hero" maxlength="12" 
+                class="w-full p-3 mb-4 rounded bg-gray-800 text-white border border-gray-600 focus:outline-none focus:border-red-400">
+            <button id="start-btn" class="bg-red-600 hover:bg-red-500 text-white font-bold py-3 px-8 rounded-full transition-transform transform hover:scale-105 active:scale-95">
+                MULAI PETUALANGAN
+            </button>
+        </div>
+
+        <!-- HUD -->
+        <div id="hud" class="hidden absolute top-0 left-0 w-full p-6 flex justify-between items-start">
+            <div class="glass px-4 py-2 rounded-lg">
+                <p class="text-xs text-gray-400 uppercase tracking-widest">Pemain</p>
+                <p id="display-name" class="text-xl font-bold">-</p>
+            </div>
+            <div class="glass px-4 py-2 rounded-lg text-center">
+                <p class="text-xs text-gray-400 uppercase tracking-widest">Skor</p>
+                <p id="current-score" class="text-2xl font-bold text-yellow-400">0</p>
+            </div>
+            <div class="glass px-4 py-2 rounded-lg text-right">
+                <p class="text-xs text-gray-400 uppercase tracking-widest">Terbaik</p>
+                <p id="high-score" class="text-xl font-bold text-blue-400">0</p>
+            </div>
+        </div>
+
+        <!-- Layar Game Over -->
+        <div id="game-over-screen" class="hidden glass p-10 rounded-2xl text-center interactive shadow-2xl">
+            <h2 class="text-4xl font-bold mb-2 text-red-500">PERMAINAN BERAKHIR</h2>
+            <p id="final-score-msg" class="text-xl mb-6 text-gray-300"></p>
+            <button id="restart-btn" class="bg-white text-black font-bold py-3 px-8 rounded-full hover:bg-gray-200 transition-colors">
+                COBA LAGI
+            </button>
+        </div>
+
+    </div>
+
+    <script>
+        /** * KONFIGURASI GAME */
+        const CONFIG = {
+            gravity: -0.018,
+            jumpForce: 0.38,
+            maxSpeed: 0.15,
+            acceleration: 0.02,
+            friction: 0.85,
+            playerHeight: 1.2,
+            playerWidth: 0.8,
+            cameraOffset: new THREE.Vector3(0, 4, 12),
+            enemySpeed: 0.04
+        };
+
+        let state = {
+            isPlaying: false,
+            playerName: "Mario",
+            score: 0,
+            highScore: localStorage.getItem('cubeBrosHighScore') || 0,
+            player: {
+                group: null,
+                velocity: new THREE.Vector3(0, 0, 0),
+                isGrounded: false,
+            },
+            keys: {},
+            platforms: [],
+            coins: [],
+            enemies: [],
+            levelWidth: 200
+        };
+
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x5c94fa);
+        scene.fog = new THREE.Fog(0x5c94fa, 15, 60);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        document.body.appendChild(renderer.domElement);
+
+        scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        dirLight.position.set(10, 20, 10);
+        dirLight.castShadow = true;
+        scene.add(dirLight);
+
+        function createWorld() {
+            state.platforms.forEach(p => scene.remove(p));
+            state.coins.forEach(c => scene.remove(c));
+            state.enemies.forEach(e => scene.remove(e.mesh));
+            state.platforms = [];
+            state.coins = [];
+            state.enemies = [];
+
+            // Lantai
+            const groundGeo = new THREE.BoxGeometry(state.levelWidth, 2, 5);
+            const groundMat = new THREE.MeshPhongMaterial({ color: 0xe07438 });
+            const ground = new THREE.Mesh(groundGeo, groundMat);
+            ground.position.y = -1;
+            ground.receiveShadow = true;
+            scene.add(ground);
+            state.platforms.push(ground);
+
+            const grassGeo = new THREE.BoxGeometry(state.levelWidth, 0.2, 5.1);
+            const grassMat = new THREE.MeshPhongMaterial({ color: 0x8ed01c });
+            const grass = new THREE.Mesh(grassGeo, grassMat);
+            grass.position.y = 0.1;
+            scene.add(grass);
+
+            for (let i = 0; i < 30; i++) {
+                const w = 2 + Math.floor(Math.random() * 3);
+                const x = 15 + i * 8;
+                const y = 1.5 + Math.random() * 4;
+                
+                const plat = new THREE.Mesh(
+                    new THREE.BoxGeometry(w, 0.8, 2),
+                    new THREE.MeshPhongMaterial({ color: 0xf7a23b })
+                );
+                plat.position.set(x, y, 0);
+                plat.castShadow = true;
+                plat.receiveShadow = true;
+                scene.add(plat);
+                state.platforms.push(plat);
+
+                if (Math.random() > 0.3) createCoin(x, y + 1.2);
+                if (i > 2 && Math.random() > 0.5) createEnemy(x, y + 1);
+            }
+        }
+
+        function createCoin(x, y) {
+            const coin = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.35, 0.35, 0.1, 16),
+                new THREE.MeshPhongMaterial({ color: 0xffd700, emissive: 0xaa8800 })
+            );
+            coin.rotation.x = Math.PI / 2;
+            coin.position.set(x, y, 0);
+            scene.add(coin);
+            state.coins.push(coin);
+        }
+
+        function createEnemy(x, y) {
+            const mesh = new THREE.Mesh(
+                new THREE.BoxGeometry(0.9, 0.9, 0.9),
+                new THREE.MeshPhongMaterial({ color: 0x8b4513 })
+            );
+            mesh.position.set(x, y, 0);
+            mesh.castShadow = true;
+            scene.add(mesh);
+            state.enemies.push({ mesh, dir: 1, range: 2, startX: x, isDead: false });
+        }
+
+        function createMarioModel() {
+            const mario = new THREE.Group();
+            const matRed = new THREE.MeshPhongMaterial({ color: 0xff0000 });
+            const matBlue = new THREE.MeshPhongMaterial({ color: 0x0000ff });
+            const matSkin = new THREE.MeshPhongMaterial({ color: 0xffdbac });
+            const matBrown = new THREE.MeshPhongMaterial({ color: 0x5c4033 });
+
+            const body = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.5, 0.5), matBlue);
+            body.position.y = 0.25;
+            mario.add(body);
+
+            const shirt = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.3, 0.45), matRed);
+            shirt.position.y = 0.45;
+            mario.add(shirt);
+
+            const head = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.4, 0.5), matSkin);
+            head.position.y = 0.8;
+            mario.add(head);
+
+            const hat = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.15, 0.55), matRed);
+            hat.position.y = 1.0;
+            mario.add(hat);
+            
+            const brim = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.05, 0.2), matRed);
+            brim.position.set(0, 0.95, 0.3);
+            mario.add(brim);
+
+            const lFoot = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.2, 0.4), matBrown);
+            lFoot.position.set(-0.2, 0, 0);
+            mario.add(lFoot);
+
+            const rFoot = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.2, 0.4), matBrown);
+            rFoot.position.set(0.2, 0, 0);
+            mario.add(rFoot);
+
+            return mario;
+        }
+
+        function initPlayer() {
+            if(state.player.group) scene.remove(state.player.group);
+            state.player.group = createMarioModel();
+            state.player.group.position.set(0, 5, 0);
+            scene.add(state.player.group);
+            state.player.velocity.set(0, 0, 0);
+        }
+
+        function updatePhysics() {
+            const p = state.player;
+            const group = p.group;
+
+            // Gravitasi
+            p.velocity.y += CONFIG.gravity;
+
+            // Smooth Horizontal Movement
+            if (state.keys['ArrowLeft'] || state.keys['KeyA']) {
+                p.velocity.x -= CONFIG.acceleration;
+                group.rotation.y = -Math.PI / 2;
+            } else if (state.keys['ArrowRight'] || state.keys['KeyD']) {
+                p.velocity.x += CONFIG.acceleration;
+                group.rotation.y = Math.PI / 2;
+            } else {
+                p.velocity.x *= CONFIG.friction;
+            }
+
+            // Clamp speed
+            p.velocity.x = Math.max(-CONFIG.maxSpeed, Math.min(CONFIG.maxSpeed, p.velocity.x));
+            if (Math.abs(p.velocity.x) < 0.001) p.velocity.x = 0;
+
+            group.position.x += p.velocity.x;
+            group.position.y += p.velocity.y;
+
+            p.isGrounded = false;
+
+            const marioBox = new THREE.Box3().setFromCenterAndSize(
+                group.position, 
+                new THREE.Vector3(CONFIG.playerWidth, CONFIG.playerHeight, 1)
+            );
+
+            // Tabrakan Platform
+            state.platforms.forEach(plat => {
+                const bBox = new THREE.Box3().setFromObject(plat);
+                if (marioBox.intersectsBox(bBox)) {
+                    if (p.velocity.y < 0 && (group.position.y - CONFIG.playerHeight/2) > (plat.position.y)) {
+                        group.position.y = plat.position.y + (plat.geometry.parameters.height / 2) + (CONFIG.playerHeight / 2) - 0.01;
+                        p.velocity.y = 0;
+                        p.isGrounded = true;
+                    } else {
+                        group.position.x -= p.velocity.x;
+                        p.velocity.x = 0;
+                    }
+                }
+            });
+
+            // Lompat
+            if (p.isGrounded && (state.keys['Space'] || state.keys['ArrowUp'] || state.keys['KeyW'])) {
+                p.velocity.y = CONFIG.jumpForce;
+                p.isGrounded = false;
+                anime({
+                    targets: group.scale,
+                    y: [1.4, 1],
+                    x: [0.7, 1],
+                    duration: 250,
+                    easing: 'easeOutQuad'
+                });
+            }
+
+            // Koin
+            state.coins.forEach((coin, idx) => {
+                coin.rotation.z += 0.05;
+                if (group.position.distanceTo(coin.position) < 1) {
+                    collectCoin(coin, idx);
+                }
+            });
+
+            // Musuh (Mekanik Injak)
+            state.enemies.forEach((enemy, idx) => {
+                if (enemy.isDead) return;
+
+                enemy.mesh.position.x += enemy.dir * CONFIG.enemySpeed;
+                if (Math.abs(enemy.mesh.position.x - enemy.startX) > enemy.range) enemy.dir *= -1;
+
+                const dist = group.position.distanceTo(enemy.mesh.position);
+                if (dist < 1.0) {
+                    // Cek jika Mario datang dari atas (injak)
+                    const isAbove = (group.position.y - 0.4) > enemy.mesh.position.y;
+                    
+                    if (isAbove && p.velocity.y < 0) {
+                        // Musuh Mati
+                        enemy.isDead = true;
+                        state.score += 50;
+                        document.getElementById('current-score').innerText = state.score;
+                        p.velocity.y = 0.25; // Pantulan setelah injak
+                        
+                        anime({
+                            targets: enemy.mesh.scale,
+                            y: 0.1,
+                            x: 1.5,
+                            duration: 200,
+                            easing: 'easeOutQuad',
+                            complete: () => {
+                                scene.remove(enemy.mesh);
+                            }
+                        });
+                    } else {
+                        // Kena Samping/Bawah (Game Over)
+                        gameOver();
+                    }
+                }
+            });
+
+            if (group.position.y < -5) gameOver();
+
+            camera.position.lerp(new THREE.Vector3(
+                group.position.x + CONFIG.cameraOffset.x,
+                CONFIG.cameraOffset.y,
+                CONFIG.cameraOffset.z
+            ), 0.1);
+            camera.lookAt(group.position.x, 2, 0);
+        }
+
+        function collectCoin(coin, index) {
+            state.score += 10;
+            document.getElementById('current-score').innerText = state.score;
+            anime({
+                targets: coin.position,
+                y: coin.position.y + 2,
+                duration: 400,
+                easing: 'easeOutQuad',
+                complete: () => scene.remove(coin)
+            });
+            state.coins.splice(index, 1);
+        }
+
+        function startGame() {
+            const nameInput = document.getElementById('player-name-input').value.trim();
+            state.playerName = nameInput || "Mario";
+            state.score = 0;
+            document.getElementById('display-name').innerText = state.playerName;
+            document.getElementById('current-score').innerText = "0";
+            document.getElementById('high-score').innerText = state.highScore;
+
+            anime({
+                targets: '#start-screen',
+                opacity: 0,
+                translateY: -50,
+                duration: 500,
+                easing: 'easeInOutQuad',
+                complete: () => {
+                    document.getElementById('start-screen').classList.add('hidden');
+                    document.getElementById('hud').classList.remove('hidden');
+                    state.isPlaying = true;
+                    initPlayer();
+                    createWorld();
+                }
+            });
+        }
+
+        function gameOver() {
+            if (!state.isPlaying) return;
+            state.isPlaying = false;
+
+            if (state.score > state.highScore) {
+                state.highScore = state.score;
+                localStorage.setItem('cubeBrosHighScore', state.highScore);
+            }
+
+            document.getElementById('final-score-msg').innerText = `Skor Akhir: ${state.score}`;
+            
+            anime({
+                targets: '#game-over-screen',
+                begin: () => {
+                    document.getElementById('game-over-screen').classList.remove('hidden');
+                    document.getElementById('game-over-screen').style.opacity = 0;
+                },
+                opacity: 1,
+                scale: [0.8, 1],
+                duration: 600,
+                easing: 'easeOutElastic(1, .8)'
+            });
+        }
+
+        function restartGame() {
+            anime({
+                targets: '#game-over-screen',
+                opacity: 0,
+                scale: 0.8,
+                duration: 300,
+                easing: 'easeInQuad',
+                complete: () => {
+                    document.getElementById('game-over-screen').classList.add('hidden');
+                    startGame();
+                }
+            });
+        }
+
+        window.addEventListener('keydown', (e) => state.keys[e.code] = true);
+        window.addEventListener('keyup', (e) => state.keys[e.code] = false);
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        document.getElementById('start-btn').addEventListener('click', startGame);
+        document.getElementById('restart-btn').addEventListener('click', restartGame);
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if (state.isPlaying) updatePhysics();
+            renderer.render(scene, camera);
+        }
+
+        document.getElementById('high-score').innerText = state.highScore;
+        window.onload = animate;
+
+    </script>
+</body>
+</html>
